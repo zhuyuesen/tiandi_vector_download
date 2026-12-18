@@ -16,12 +16,12 @@
  *
  * 用法：node gzip-tiles.js
  */
-const fs = require('fs');
-const path = require('path');
-const zlib = require('zlib');
-const config = require('./config');
+const fs = require("fs");
+const path = require("path");
+const zlib = require("zlib");
+const config = require("./config");
 
-const CONCURRENCY = 16;      // 并发处理文件数
+const CONCURRENCY = 16; // 并发处理文件数
 const PROGRESS_EVERY = 20000; // 每处理多少个文件打印一次进度
 
 function isGzip(buf) {
@@ -34,7 +34,7 @@ async function* walkPbf(dir) {
   for (const e of entries) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) yield* walkPbf(p);
-    else if (e.isFile() && e.name.endsWith('.pbf')) yield p;
+    else if (e.isFile() && e.name.endsWith(".pbf")) yield p;
   }
 }
 
@@ -47,20 +47,27 @@ async function* walkAll(dirs) {
 
 async function main() {
   const outDir = path.resolve(config.outputDir);
-  const tilesDir = path.join(outDir, 'tiles');
-  const fontsDir = path.join(outDir, 'fonts');
+  const tilesDir = path.join(outDir, "tiles");
+  const fontsDir = path.join(outDir, "fonts");
   if (!fs.existsSync(tilesDir) && !fs.existsSync(fontsDir)) {
     throw new Error(`瓦片/字体目录均不存在：${outDir}/tiles、${outDir}/fonts`);
   }
 
-  console.log('======================================');
-  console.log(' 已下载 .pbf 转 gzip（原地，保留文件名）');
-  console.log('======================================');
+  console.log("======================================");
+  console.log(" 已下载 .pbf 转 gzip（原地，保留文件名）");
+  console.log("======================================");
   console.log(`部署根: ${outDir}`);
-  console.log(`范围: ${[tilesDir, fontsDir].filter(fs.existsSync).join('、')}`);
+  console.log(`范围: ${[tilesDir, fontsDir].filter(fs.existsSync).join("、")}`);
   console.log(`并发: ${CONCURRENCY}  压缩级别: 9`);
 
-  const stats = { total: 0, converted: 0, skipped: 0, failed: 0, before: 0, after: 0 };
+  const stats = {
+    total: 0,
+    converted: 0,
+    skipped: 0,
+    failed: 0,
+    before: 0,
+    after: 0,
+  };
   const startTime = Date.now();
   const iter = walkAll([tilesDir, fontsDir]);
 
@@ -75,8 +82,10 @@ async function main() {
         if (raw.length === 0 || isGzip(raw)) {
           stats.skipped++;
         } else {
-          const gz = zlib.gzipSync(raw, { level: zlib.constants.Z_BEST_COMPRESSION });
-          const tmp = file + '.tmp';
+          const gz = zlib.gzipSync(raw, {
+            level: zlib.constants.Z_BEST_COMPRESSION,
+          });
+          const tmp = file + ".tmp";
           await fs.promises.writeFile(tmp, gz);
           await fs.promises.rename(tmp, file);
           stats.converted++;
@@ -90,35 +99,38 @@ async function main() {
       if (stats.total % PROGRESS_EVERY === 0) {
         const sec = ((Date.now() - startTime) / 1000).toFixed(0);
         process.stdout.write(
-          `\r   已扫描 ${stats.total.toLocaleString('en-US')}  转换 ${stats.converted.toLocaleString('en-US')}  ` +
-          `跳过 ${stats.skipped.toLocaleString('en-US')}  失败 ${stats.failed}  ${sec}s   `
+          `\r   已扫描 ${stats.total.toLocaleString("en-US")}  转换 ${stats.converted.toLocaleString("en-US")}  ` +
+            `跳过 ${stats.skipped.toLocaleString("en-US")}  失败 ${stats.failed}  ${sec}s   `,
         );
       }
     }
   }
 
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-  process.stdout.write('\r'.padEnd(2) + ' '.repeat(100) + '\r');
+  process.stdout.write("\r".padEnd(2) + " ".repeat(100) + "\r");
 
   const mb = (n) => (n / 1024 / 1024).toFixed(1);
-  const ratio = stats.before > 0 ? ((stats.after / stats.before) * 100).toFixed(1) : '-';
+  const ratio =
+    stats.before > 0 ? ((stats.after / stats.before) * 100).toFixed(1) : "-";
   const sec = ((Date.now() - startTime) / 1000).toFixed(1);
 
   console.log(
-    `完成：扫描 ${stats.total.toLocaleString('en-US')}，转换 ${stats.converted.toLocaleString('en-US')}，` +
-    `跳过 ${stats.skipped.toLocaleString('en-US')}，失败 ${stats.failed}，耗时 ${sec}s`
+    `完成：扫描 ${stats.total.toLocaleString("en-US")}，转换 ${stats.converted.toLocaleString("en-US")}，` +
+      `跳过 ${stats.skipped.toLocaleString("en-US")}，失败 ${stats.failed}，耗时 ${sec}s`,
   );
   if (stats.converted > 0) {
     console.log(
-      `体积：${mb(stats.before)} MB → ${mb(stats.after)} MB（${ratio}%），节省 ${mb(stats.before - stats.after)} MB`
+      `体积：${mb(stats.before)} MB → ${mb(stats.after)} MB（${ratio}%），节省 ${mb(stats.before - stats.after)} MB`,
     );
   }
   if (stats.failed > 0) {
-    console.log('⚠ 有文件转换失败，重新执行本脚本会自动重试（已成功的不受影响）');
+    console.log(
+      "⚠ 有文件转换失败，重新执行本脚本会自动重试（已成功的不受影响）",
+    );
   }
 }
 
 main().catch((err) => {
-  console.error('\n执行出错：', err.message);
+  console.error("\n执行出错：", err.message);
   process.exit(1);
 });
