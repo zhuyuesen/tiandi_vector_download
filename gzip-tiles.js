@@ -19,18 +19,32 @@
 const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
-const config = require("./config");
+const config = require("./config2");
 
 const CONCURRENCY = 16; // 并发处理文件数
-const PROGRESS_EVERY = 20000; // 每处理多少个文件打印一次进度
+const PROGRESS_EVERY = 5000; // 每处理多少个文件打印一次进度（5000 保证 40 万文件约每 10-30 秒刷一次）
 
 function isGzip(buf) {
   return buf.length > 1 && buf[0] === 0x1f && buf[1] === 0x8b;
 }
 
+// 时间戳工具
+function nowStr() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function fmtMB(bytes) {
+  return (bytes / 1024 / 1024).toFixed(1) + " MB";
+}
+
 // 递归遍历目录，逐条产出 .pbf 文件路径（不一次性收集 40 万个路径）
 async function* walkPbf(dir) {
   const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  // 按名称自然排序（1,2,...,10 而非 1,10,11,...,2）
+  entries.sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { numeric: true }),
+  );
   for (const e of entries) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) yield* walkPbf(p);
@@ -38,10 +52,21 @@ async function* walkPbf(dir) {
   }
 }
 
-// 依次遍历存在的瓦片目录与字体目录
-async function* walkAll(dirs) {
-  for (const d of dirs) {
-    if (fs.existsSync(d)) yield* walkPbf(d);
+// 遍历 tiles/{z}，仅处理 config.minZoom ~ maxZoom 范围内的级别（未配置则全部处理）
+async function* walkTiles(tilesDir) {
+  if (!fs.existsSync(tilesDir)) return;
+  const entries = await fs.promises.readdir(tilesDir, { withFileTypes: true });
+  entries.sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { numeric: true }),
+  );
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    const z = Number(e.name);
+    if (Number.isInteger(z)) {
+      if (Number.isFinite(config.minZoom) && z < config.minZoom) continue;
+      if (Number.isFinite(config.maxZoom) && z > config.maxZoom) continue;
+    }
+    yield* walkPbf(path.join(tilesDir, e.name));
   }
 }
 
@@ -57,8 +82,15 @@ async function main() {
   console.log(" 已下载 .pbf 转 gzip（原地，保留文件名）");
   console.log("======================================");
   console.log(`部署根: ${outDir}`);
-  console.log(`范围: ${[tilesDir, fontsDir].filter(fs.existsSync).join("、")}`);
-  console.log(`并发: ${CONCURRENCY}  压缩级别: 9`);
+  console.log(
+    `范围  : ${[tilesDir].filter(fs.existsSync).join("、")}（级别 ${config.minZoom ?? "-"} ~ ${config.maxZoom ?? "-"}）`,
+  );
+  console.log(`并发  : ${CONCURRENCY}   压缩级别: 9`);
+  console.log(
+    `进度  : 每 ${PROGRESS_EVERY.toLocaleString()} 个文件输出一行日志`,
+  );
+  console.log("--------------------------------------");
+  console.log(`[${nowStr()}] 开始处理……`);
 
   const stats = {
     total: 0,
@@ -69,7 +101,19 @@ async function main() {
     after: 0,
   };
   const startTime = Date.now();
-  const iter = walkAll([tilesDir, fontsDir]);
+  const iter = walkTiles(tilesDir);
+
+  // 打印一行进度（独立 console.log，保证 Windows 终端可见）
+  function printProgress(tag) {
+    const elapsed = (Date.now() - startTime) / 1000;
+    const rate = elapsed > 0 ? (stats.total / elapsed).toFixed(0) : "?";
+    const fmt = (n) => n.toLocaleString("en-US");
+    console.log(
+      `[${nowStr()}] ${tag}  扫描 ${fmt(stats.total)}  转换 ${fmt(stats.converted)}  ` +
+        `跳过 ${fmt(stats.skipped)}  失败 ${stats.failed}  ` +
+        `| ${rate} 文件/s  已用 ${elapsed.toFixed(0)}s`,
+    );
+  }
 
   async function worker() {
     for (;;) {
@@ -94,38 +138,39 @@ async function main() {
         }
       } catch (err) {
         stats.failed++;
+        if (stats.failed <= 3)
+          console.error(`  转换失败: ${file} -> ${err.message}`);
       }
 
-      if (stats.total % PROGRESS_EVERY === 0) {
-        const sec = ((Date.now() - startTime) / 1000).toFixed(0);
-        process.stdout.write(
-          `\r   已扫描 ${stats.total.toLocaleString("en-US")}  转换 ${stats.converted.toLocaleString("en-US")}  ` +
-            `跳过 ${stats.skipped.toLocaleString("en-US")}  失败 ${stats.failed}  ${sec}s   `,
-        );
+      // 每 PROGRESS_EVERY 个文件打一行；前 200 个文件也打一条确认"脚本活着"
+      if (stats.total % PROGRESS_EVERY === 0 || stats.total === 200) {
+        printProgress("进行中");
       }
     }
   }
 
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-  process.stdout.write("\r".padEnd(2) + " ".repeat(100) + "\r");
 
-  const mb = (n) => (n / 1024 / 1024).toFixed(1);
+  const totalSec = ((Date.now() - startTime) / 1000).toFixed(1);
   const ratio =
     stats.before > 0 ? ((stats.after / stats.before) * 100).toFixed(1) : "-";
-  const sec = ((Date.now() - startTime) / 1000).toFixed(1);
+  const fmt = (n) => n.toLocaleString("en-US");
 
+  console.log("--------------------------------------");
+  console.log(`[${nowStr()}] 全部完成 ✓`);
   console.log(
-    `完成：扫描 ${stats.total.toLocaleString("en-US")}，转换 ${stats.converted.toLocaleString("en-US")}，` +
-      `跳过 ${stats.skipped.toLocaleString("en-US")}，失败 ${stats.failed}，耗时 ${sec}s`,
+    `  扫描 ${fmt(stats.total)}  转换 ${fmt(stats.converted)}  ` +
+      `跳过 ${fmt(stats.skipped)}  失败 ${stats.failed}  耗时 ${totalSec}s`,
   );
   if (stats.converted > 0) {
     console.log(
-      `体积：${mb(stats.before)} MB → ${mb(stats.after)} MB（${ratio}%），节省 ${mb(stats.before - stats.after)} MB`,
+      `  体积 ${fmtMB(stats.before)} → ${fmtMB(stats.after)}（${ratio}%）` +
+        `，节省 ${fmtMB(stats.before - stats.after)}`,
     );
   }
   if (stats.failed > 0) {
     console.log(
-      "⚠ 有文件转换失败，重新执行本脚本会自动重试（已成功的不受影响）",
+      "  ⚠ 有文件转换失败，重新执行本脚本会自动重试（已成功的不受影响）",
     );
   }
 }
