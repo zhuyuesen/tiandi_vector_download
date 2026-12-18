@@ -83,7 +83,7 @@ async function main() {
   console.log("======================================");
   console.log(`部署根: ${outDir}`);
   console.log(
-    `范围  : ${[tilesDir].filter(fs.existsSync).join("、")}（级别 ${config.minZoom ?? "-"} ~ ${config.maxZoom ?? "-"}）`,
+    `范围  : ${[tilesDir, fontsDir].filter(fs.existsSync).join("、")}（级别 ${config.minZoom ?? "-"} ~ ${config.maxZoom ?? "-"}）`,
   );
   console.log(`并发  : ${CONCURRENCY}   压缩级别: 9`);
   console.log(
@@ -101,7 +101,7 @@ async function main() {
     after: 0,
   };
   const startTime = Date.now();
-  const iter = walkTiles(tilesDir);
+  const iter = walkTiles(tilesDir, fontsDir);
 
   // 打印一行进度（独立 console.log，保证 Windows 终端可见）
   function printProgress(tag) {
