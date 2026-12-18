@@ -19,7 +19,7 @@
 const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
-const config = require("./config2");
+const config = require("./config");
 
 const CONCURRENCY = 16; // 并发处理文件数
 const PROGRESS_EVERY = 5000; // 每处理多少个文件打印一次进度（5000 保证 40 万文件约每 10-30 秒刷一次）
